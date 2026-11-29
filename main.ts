@@ -13,6 +13,8 @@
 //     permutation) with IDA* and two more pruning tables.
 // The driver enumerates phase-1 solutions by increasing length and keeps the shortest complete
 // solution found within a fixed node budget, so a run is deterministic: same input, same output.
+// When a cube's best stays at 20 moves or more, the driver also solves the inverse cube (the
+// two-phase split falls differently there) and keeps the shorter of the two solutions.
 // A wall-clock guard far above the expected runtime only protects the set's time budget; in
 // normal operation the node budget binds long before it can trigger.
 
@@ -302,8 +304,8 @@ function dfs2(cp, ep, sp, depth, lastFace, len) {
 }
 
 // One phase-1 solution of length len1 is on path1: complete it in phase 2 and keep the best.
-function makeSolver(cube) {
-  const state = { best: null, bestLen: 23 }; // accept at most 22, then only improvements
+function makeSolver(cube, capLen) {
+  const state = { best: null, bestLen: capLen }; // accept at most capLen - 1, then only improvements
   const scratchA = solvedCube(), scratchB = solvedCube();
   const finishPhase1 = (len1) => {
     // Apply the phase-1 moves to scratch cubes (ping-ponged, never in place) to get the cube
@@ -368,12 +370,25 @@ function mergeMoves(moves) {
   return stack;
 }
 
-// Solve one cubie cube within the given node budget; returns the move list (indices).
-function solveCube(cube, budget) {
+// The inverse cube: solving it and inverting the solution solves the original, and the
+// two-phase split often falls shorter on one side than on the other.
+function inverseCube(c) {
+  const r = solvedCube();
+  for (let i = 0; i < 8; i++) r.cp[c.cp[i]] = i;
+  for (let i = 0; i < 8; i++) r.co[c.cp[i]] = (3 - c.co[i]) % 3;
+  for (let i = 0; i < 12; i++) r.ep[c.ep[i]] = i;
+  for (let i = 0; i < 12; i++) r.eo[c.ep[i]] = c.eo[i];
+  return r;
+}
+const invertMove = (m) => m - (m % 3) + (2 - (m % 3)); // quarter <-> counter-quarter, half stays
+
+// One two-phase search over one cube, accepting only totals under capLen; returns the best
+// move list found within the node budget, or null.
+function runSearch(cube, budget, capLen) {
   nodes = 0;
   nodeBudget = budget;
   aborted = false;
-  const { state, finishPhase1 } = makeSolver(cube);
+  const { state, finishPhase1 } = makeSolver(cube, capLen);
   const twist = rankTwist(cube.co), flip = rankFlip(cube.eo), slice = rankSlice(cube.ep);
   const h1 = Math.max(P.twistSlice[twist * 495 + slice], P.flipSlice[flip * 495 + slice]);
   for (let len1 = h1; len1 <= 13 && len1 < state.bestLen; len1++) {
@@ -393,8 +408,23 @@ function solveCube(cube, budget) {
   return state.best;
 }
 
+// Solve one cubie cube; returns the move list (indices). The direct search runs first; if it
+// stalls at 20 moves or more, the inverse cube gets its own search with the same budget and
+// only a strictly shorter inverted solution replaces the direct one.
+function solveCube(cube, budget) {
+  let best = runSearch(cube, budget, 23);
+  if (best === null || best.length >= 20) {
+    const invBest = runSearch(inverseCube(cube), budget, best === null ? 23 : best.length);
+    if (invBest !== null) {
+      const moves = mergeMoves(invBest.slice().reverse().map(invertMove));
+      if (best === null || moves.length < best.length) best = moves;
+    }
+  }
+  return best;
+}
+
 // ------------------------------------------------------------------ main
-const NODE_BUDGET_PER_CUBE = 3_000_000;
+const NODE_BUDGET_PER_CUBE = 1_800_000; // per search direction; the inverse search may double it
 const WALL_GUARD_MS = 50_000;
 
 function main() {
@@ -420,4 +450,9 @@ function main() {
 
 if (process.argv[1] && process.argv[1].endsWith('main.ts')) main();
 
-export { fromFacelets, isSolved, solveCube, mergeMoves, moveName, applyMove, solvedCube, MOVES };
+// Build the tables once (main does it itself; the self-test imports the solver instead).
+function initTables() {
+  if (T === null) { T = buildTables(); P = buildPruning(T); }
+}
+
+export { fromFacelets, isSolved, solveCube, mergeMoves, moveName, applyMove, solvedCube, MOVES, inverseCube, initTables };
