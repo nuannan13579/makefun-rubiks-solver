@@ -485,7 +485,7 @@ function solveCube(cube, str) {
     const got = spendSearch(rc, room(1_800_000), cap(), 1_800_000, 0);
     if (got !== null) adopt(mapBack(got, ROTX_MAP));
     if (best === null || best.length >= 18) {
-      const gotInv = spendSearch(inverseCube(rc), room(1_200_000), cap(), 1_200_000, 0);
+      const gotInv = spendSearch(inverseCube(rc), room(1_800_000), cap(), 1_800_000, 0);
       if (gotInv !== null) adopt(mapBack(uninvert(gotInv), ROTX_MAP));
     }
   }

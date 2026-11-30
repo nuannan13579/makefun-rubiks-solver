@@ -23,22 +23,24 @@ The classic two-phase decomposition, implemented here from the cubie model up:
 - **Phase 2** searches that subgroup over *(corner permutation, UD-edge permutation, slice
   permutation)* with IDA\* and two more pruning tables.
 - **Driver.** Phase-1 solutions are enumerated by increasing length; each is completed in
-  phase 2 and only a strictly shorter total replaces the incumbent. When a cube stalls at 20
-  moves or more, the **inverse cube** is searched as well (the two-phase split often falls
-  shorter on the inverse) and the better solution wins. Neighbouring turns of one face are
-  merged where the phases meet.
+  phase 2 and only a strictly shorter total replaces the incumbent. Each cube is attacked
+  through several decompositions of the same two-phase split: the cube itself, its
+  **inverse**, and the two **whole-cube rotations** that move a different pair of faces onto
+  the U/D axis (rotating the cube and renaming the colours conjugates it, so a solution
+  found in the rotated frame maps back by renaming each move's face). Neighbouring turns of
+  one face are merged where the phases meet.
 
-Searches run on a **fixed node budget**, never on the clock, so a run is deterministic: same
-input, same output. A wall-clock guard far above the expected runtime only protects the set's
-60-second budget; in normal operation the node budget binds long before it can trigger. All
-tables are built at startup in about a second; the whole 10-cube set takes roughly 20–25
-seconds on one core.
+Searches run on **fixed node budgets**, never on the clock, so a run is deterministic: same
+input, same output. The whole set shares one node pool (38M nodes); every cube's first
+search is reserved, and improvement searches draw what is left. All tables are built at
+startup in about a second; the whole 10-cube set takes roughly 22 seconds on one core.
 
 ## Results
 
 On the kit's practice set (scrambles of 16–18 moves, par 14–16): all 10 cubes solved, mean
-solution length 19.2 moves, mean score ≈ 686 of 1000 per cube — against ≈ 565 for the house
-two-phase baseline, which takes the first solution of at most 22 moves and does not search on.
+solution length 18.6 moves, official local grade **710,690** of 1,000,000 — against 686,184
+for this solver's first version and ≈ 565,000 for the house two-phase baseline, which takes
+the first solution of at most 22 moves and does not search on.
 
 ## Files
 
