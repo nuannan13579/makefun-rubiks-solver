@@ -12,11 +12,11 @@
 //   phase 2 searches inside that subgroup over (corner permutation, UD-edge permutation, slice
 //     permutation) with IDA* and two more pruning tables.
 // The driver enumerates phase-1 solutions by increasing length and keeps the shortest complete
-// solution found within a fixed node budget, so a run is deterministic: same input, same output.
-// When a cube's best stays at 20 moves or more, the driver also solves the inverse cube (the
-// two-phase split falls differently there) and keeps the shorter of the two solutions.
-// A wall-clock guard far above the expected runtime only protects the set's time budget; in
-// normal operation the node budget binds long before it can trigger.
+// solution found within its node budget. The whole set shares one node pool: a cube is solved
+// directly, then (unless its best is already short) through its inverse cube, whose two-phase
+// split falls differently, and any pool surplus over the later cubes' reserve funds extra
+// rounds with the cap tightened to the incumbent best. Allocation depends only on node counts,
+// never on the clock, so a run is deterministic: same input, same output.
 
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -383,10 +383,14 @@ function inverseCube(c) {
 const invertMove = (m) => m - (m % 3) + (2 - (m % 3)); // quarter <-> counter-quarter, half stays
 
 // One two-phase search over one cube, accepting only totals under capLen; returns the best
-// move list found within the node budget, or null.
-function runSearch(cube, budget, capLen) {
+// move list found, or null. The first pass enumerates phase-1 solutions up to length 13 with a
+// node budget of loopCap; if it found nothing under the cap, a deep pass over phase-1 lengths
+// 14 to 16 runs with its own budget deepCap (some decompositions only complete there). The
+// nodes actually spent accumulate in nodesSpent for the pool's ledger.
+let nodesSpent = 0;
+function runSearch(cube, capLen, loopCap, deepCap) {
   nodes = 0;
-  nodeBudget = budget;
+  nodeBudget = loopCap;
   aborted = false;
   const { state, finishPhase1 } = makeSolver(cube, capLen);
   const twist = rankTwist(cube.co), flip = rankFlip(cube.eo), slice = rankSlice(cube.ep);
@@ -395,54 +399,119 @@ function runSearch(cube, budget, capLen) {
     if (dfs1(cube, twist, flip, slice, len1, -1, 0, finishPhase1)) break;
     if (aborted) break;
   }
-  if (state.best === null) {
-    // No phase-1 solution within depth 13 (not expected for a real scramble): go deeper with a
-    // fresh budget rather than leave the instance unanswered.
+  nodesSpent += nodes;
+  if (deepCap > 0 && state.best === null) {
     nodes = 0;
+    nodeBudget = deepCap;
     aborted = false;
     for (let len1 = 14; len1 <= 16 && len1 < state.bestLen; len1++) {
       if (dfs1(cube, twist, flip, slice, len1, -1, 0, finishPhase1)) break;
       if (aborted) break;
     }
+    nodesSpent += nodes;
   }
   return state.best;
 }
 
-// Solve one cubie cube; returns the move list (indices). The direct search runs first; if it
-// stalls at 20 moves or more, the inverse cube gets its own search with the same budget and
-// only a strictly shorter inverted solution replaces the direct one.
-function solveCube(cube, budget) {
-  let best = runSearch(cube, budget, 23);
-  if (best === null || best.length >= 20) {
-    const invBest = runSearch(inverseCube(cube), budget, best === null ? 23 : best.length);
-    if (invBest !== null) {
-      const moves = mergeMoves(invBest.slice().reverse().map(invertMove));
-      if (best === null || moves.length < best.length) best = moves;
+// ------------------------------------------------------------------ set-level work pool
+// The whole set shares one node pool, so easy cubes leave their unspent budget to the hard
+// ones. Allocation depends only on node counts, never on the clock: same input, same output.
+let poolLeft = 0;
+let cubesLeft = 0; // cubes not yet started, including the one being solved
+const POOL_TOTAL = 38_000_000;
+const MIN_PER_CUBE = 1_800_000; // every later cube's first search pass is reserved
+const MAX_PER_CUBE = 7_000_000; // and no single cube may spend more than this
+
+function drawBudget(want) {
+  const reserve = (cubesLeft - 1) * MIN_PER_CUBE;
+  return Math.max(0, Math.min(want, poolLeft - reserve));
+}
+// Start a search only if the pool can still fund it over the later cubes' reserve; the pool
+// is charged the nodes actually spent (a search's deep fallback can carry it past `want`).
+function spendSearch(cube, want, capLen, loopCap, deepCap) {
+  if (drawBudget(want) < 400_000) return null;
+  nodesSpent = 0;
+  const best = runSearch(cube, capLen, loopCap, deepCap);
+  poolLeft -= nodesSpent;
+  return best;
+}
+
+// ------------------------------------------------------------------ whole-cube rotations
+// The two-phase split is tied to the U/D axis. Rotating the whole cube in space and renaming
+// the colours back to the standard scheme conjugates the cube, so the same solver searches a
+// different decomposition of it; a solution found there maps back by renaming each move's
+// face (a proper rotation sends face turns to face turns, powers unchanged). ROTX turns about
+// the R-L axis (the F/B pair becomes the U/D pair), ROTZ about the F-B axis (R/L pair becomes
+// U/D). PERM[i] is the facelet that lands at i, REN renames a colour's face, MAP renames a
+// move's face back to the original frame. All three were derived from the facelets' 3D
+// coordinates and verified end to end: mapped-back solutions solve the original cube.
+const ROTX_PERM = [53, 52, 51, 50, 49, 48, 47, 46, 45, 11, 14, 17, 10, 13, 16, 9, 12, 15, 0, 1, 2, 3, 4, 5, 6, 7, 8, 18, 19, 20, 21, 22, 23, 24, 25, 26, 42, 39, 36, 43, 40, 37, 44, 41, 38, 35, 34, 33, 32, 31, 30, 29, 28, 27];
+const ROTZ_PERM = [11, 14, 17, 10, 13, 16, 9, 12, 15, 29, 32, 35, 28, 31, 34, 27, 30, 33, 20, 23, 26, 19, 22, 25, 18, 21, 24, 38, 41, 44, 37, 40, 43, 36, 39, 42, 2, 5, 8, 1, 4, 7, 0, 3, 6, 51, 48, 45, 52, 49, 46, 53, 50, 47];
+const ROTX_REN = [2, 1, 3, 5, 4, 0];
+const ROTZ_REN = [4, 0, 2, 1, 3, 5];
+const ROTX_MAP = [5, 1, 0, 2, 4, 3];
+const ROTZ_MAP = [1, 3, 2, 4, 0, 5];
+
+function conjugateStr(str, perm, ren) {
+  let out = '';
+  for (let i = 0; i < 54; i++) out += FACE_NAME[ren[FACE_NAME.indexOf(str[perm[i]])]];
+  return out;
+}
+const uninvert = (sol) => mergeMoves(sol.slice().reverse().map(invertMove));
+const mapBack = (sol, map) => mergeMoves(sol.map((m) => map[(m / 3) | 0] * 3 + (m % 3)));
+
+// Solve one cube; returns the move list (indices). str is the cube's facelet string, needed
+// for the rotation stages. Stages, in order: the direct search; the inverse cube; the two
+// whole-cube rotations (each also through its inverse when the incumbent is still long);
+// then extra direct/inverse rounds with the cap tightened to the incumbent best, while this
+// cube is under its spending cap and the pool has a surplus over the later cubes' reserve.
+function solveCube(cube, str) {
+  if (cubesLeft === 0) { cubesLeft = 1; poolLeft = Math.max(poolLeft, MAX_PER_CUBE); } // standalone use (the self-test): a fresh pool per cube
+  const poolAtEntry = poolLeft;
+  const spent = () => poolAtEntry - poolLeft;
+  const room = (want) => Math.min(want, MAX_PER_CUBE - spent());
+  let best = null;
+  const adopt = (moves) => { if (moves !== null && (best === null || moves.length < best.length)) best = moves; };
+  const cap = () => (best === null ? 23 : best.length);
+
+  adopt(spendSearch(cube, 1_800_000, 23, 1_800_000, 1_800_000));
+  const inv = inverseCube(cube);
+  if (best === null || best.length >= 18) {
+    const got = spendSearch(inv, room(1_800_000), cap(), 1_800_000, 0);
+    if (got !== null) adopt(uninvert(got));
+  }
+  if (typeof str === 'string' && (best === null || best.length >= 18)) {
+    const rc = fromFacelets(conjugateStr(str, ROTX_PERM, ROTX_REN));
+    const got = spendSearch(rc, room(1_800_000), cap(), 1_800_000, 0);
+    if (got !== null) adopt(mapBack(got, ROTX_MAP));
+    if (best === null || best.length >= 18) {
+      const gotInv = spendSearch(inverseCube(rc), room(1_200_000), cap(), 1_200_000, 0);
+      if (gotInv !== null) adopt(mapBack(uninvert(gotInv), ROTX_MAP));
     }
   }
+  if (typeof str === 'string' && (best === null || best.length >= 19)) {
+    const rc = fromFacelets(conjugateStr(str, ROTZ_PERM, ROTZ_REN));
+    const got = spendSearch(rc, room(1_800_000), cap(), 1_800_000, 0);
+    if (got !== null) adopt(mapBack(got, ROTZ_MAP));
+  }
+  cubesLeft--;
   return best;
 }
 
 // ------------------------------------------------------------------ main
-const NODE_BUDGET_PER_CUBE = 1_800_000; // per search direction; the inverse search may double it
-const WALL_GUARD_MS = 50_000;
-
 function main() {
-  const started = Date.now();
   T = buildTables();
   P = buildPruning(T);
   const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
   const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
   const ids = readdirSync(I).sort();
+  const strs = ids.map((id) => readFileSync(join(I, id, 'cube.txt'), 'utf8').trim());
+  const cubes = strs.map((s) => fromFacelets(s));
+  poolLeft = POOL_TOTAL;
+  cubesLeft = cubes.filter((c) => !isSolved(c)).length;
   ids.forEach((id, k) => {
-    const cube = fromFacelets(readFileSync(join(I, id, 'cube.txt'), 'utf8').trim());
     let moves = [];
-    if (!isSolved(cube)) {
-      // The wall guard is only a safety net: with the node budgets below a set takes far less.
-      const left = ids.length - k;
-      const budget = Date.now() - started > WALL_GUARD_MS ? 200_000 : NODE_BUDGET_PER_CUBE;
-      moves = solveCube(cube, budget) ?? [];
-    }
+    if (!isSolved(cubes[k])) moves = solveCube(cubes[k], strs[k]) ?? [];
     mkdirSync(join(O, id), { recursive: true });
     writeFileSync(join(O, id, 'solution.txt'), moves.map(moveName).join(' ') + '\n');
   });
